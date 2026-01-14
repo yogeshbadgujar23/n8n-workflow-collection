@@ -1,0 +1,408 @@
+{
+  "name": "PEDS Daily Analysis Workflow",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "cronExpression": "0 9 * * 1-5"
+            }
+          ]
+        }
+      },
+      "name": "Daily Trigger",
+      "type": "n8n-nodes-base.cron",
+      "typeVersion": 1,
+      "position": [
+        240,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "GET",
+        "url": "={{$node[\"Cursor API Config\"].json[\"base_url\"]}}/health",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "name": "Health Check",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [
+        460,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{$json[\"status\"]}}",
+              "operation": "equal",
+              "value2": "healthy"
+            }
+          ]
+        }
+      },
+      "name": "Health Check OK",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        680,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "url": "={{$node[\"Cursor API Config\"].json[\"base_url\"]}}/workflows/daily-analysis",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "name": "Trigger Daily Analysis",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [
+        900,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "amount": 30,
+        "unit": "seconds"
+      },
+      "name": "Wait for Analysis",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1,
+      "position": [
+        1120,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "GET",
+        "url": "={{$node[\"Cursor API Config\"].json[\"base_url\"]}}/analysis/daily_{{$now.format('yyyyMMdd')}}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "name": "Get Analysis Results",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [
+        1340,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{$json[\"results\"] && Object.keys($json[\"results\"]).length > 0}}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "name": "Analysis Complete",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        1560,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "={{$json[\"results\"][\"jql_queries\"][\"new_tickets\"]}}",
+        "additionalFields": {}
+      },
+      "name": "Get New PEDS Tickets",
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        1780,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "name": "Process Each Ticket",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        2000,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{$json[\"fields\"][\"comment\"][\"comments\"]}}",
+              "operation": "notContains",
+              "value2": "🎫 PEDS Analysis Report"
+            }
+          ]
+        }
+      },
+      "name": "Check No Existing Analysis",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [
+        2220,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "url": "={{$node[\"Cursor API Config\"].json[\"base_url\"]}}/analyze/ticket",
+        "options": {
+          "timeout": 60000
+        },
+        "bodyParametersUi": {
+          "parameter": [
+            {
+              "name": "ticket_key",
+              "value": "={{$json[\"key\"]}}"
+            },
+            {
+              "name": "analysis_depth",
+              "value": "standard"
+            },
+            {
+              "name": "include_code_analysis",
+              "value": "false"
+            }
+          ]
+        }
+      },
+      "name": "Analyze Individual Ticket",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [
+        2440,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "addComment",
+        "issueKey": "={{$node[\"Process Each Ticket\"].json[\"key\"]}}",
+        "comment": "={{$json[\"results\"][\"formatted_analysis\"]}}",
+        "additionalFields": {}
+      },
+      "name": "Add Analysis Comment",
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        2660,
+        100
+      ]
+    },
+    {
+      "parameters": {
+        "channel": "#peds-analysis",
+        "text": "📊 Daily PEDS Analysis Complete\\n\\n**Summary:**\\n• Total Tickets: {{$node[\"Get Analysis Results\"].json[\"results\"][\"summary\"][\"total_tickets\"]}}\\n• New Issues: {{$node[\"Get Analysis Results\"].json[\"results\"][\"summary\"][\"new_issues\"]}}\\n• Critical Items: {{$node[\"Get Analysis Results\"].json[\"results\"][\"summary\"][\"critical_count\"]}}\\n\\n**Top Issues:**\\n{{$node[\"Get Analysis Results\"].json[\"results\"][\"summary\"][\"top_issues\"]}}\\n\\n*View full report: [Dashboard Link]*",
+        "otherOptions": {}
+      },
+      "name": "Send Slack Summary",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 1,
+      "position": [
+        1780,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "channel": "#alerts",
+        "text": "⚠️ PEDS Daily Analysis Health Check Failed\\n\\nCursor API Status: {{$json[\"cursor_connection\"]}}\\nJira Connection: {{$json[\"jira_connection\"]}}\\n\\nPlease check the analysis system.",
+        "otherOptions": {}
+      },
+      "name": "Send Health Alert",
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 1,
+      "position": [
+        900,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "values": {
+          "string": [
+            {
+              "name": "base_url",
+              "value": "http://cursor-api:8000"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Cursor API Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 1,
+      "position": [
+        240,
+        500
+      ]
+    }
+  ],
+  "connections": {
+    "Daily Trigger": {
+      "main": [
+        [
+          {
+            "node": "Health Check",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Health Check": {
+      "main": [
+        [
+          {
+            "node": "Health Check OK",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Health Check OK": {
+      "main": [
+        [
+          {
+            "node": "Trigger Daily Analysis",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send Health Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Trigger Daily Analysis": {
+      "main": [
+        [
+          {
+            "node": "Wait for Analysis",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Wait for Analysis": {
+      "main": [
+        [
+          {
+            "node": "Get Analysis Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Analysis Results": {
+      "main": [
+        [
+          {
+            "node": "Analysis Complete",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Analysis Complete": {
+      "main": [
+        [
+          {
+            "node": "Get New PEDS Tickets",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Send Slack Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get New PEDS Tickets": {
+      "main": [
+        [
+          {
+            "node": "Process Each Ticket",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Process Each Ticket": {
+      "main": [
+        [
+          {
+            "node": "Check No Existing Analysis",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check No Existing Analysis": {
+      "main": [
+        [
+          {
+            "node": "Analyze Individual Ticket",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Analyze Individual Ticket": {
+      "main": [
+        [
+          {
+            "node": "Add Analysis Comment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {},
+  "versionId": "d035b1ea-bd52-4db8-8ef1-a7dc827fb2b8",
+  "id": "peds-daily-analysis",
+  "meta": {
+    "instanceId": "a6450370c4c165b4cd0b0c9e5cc6af0b56be123456789"
+  }
+}

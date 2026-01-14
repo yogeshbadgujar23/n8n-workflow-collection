@@ -1,0 +1,471 @@
+{
+  "name": "PEDS Analysis - Simplified",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression", 
+              "cronExpression": "0 10,14 * * 1-5"
+            }
+          ]
+        }
+      },
+      "name": "Schedule Trigger",
+      "type": "n8n-nodes-base.cron",
+      "typeVersion": 1,
+      "position": [200, 200],
+      "id": "schedule-trigger"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Generate JQL for PEDS bugs in DEV DONE status assigned to Yogesh\nconst now = new Date();\nconst yesterday = new Date(now.getTime() - (24 * 60 * 60 * 1000));\nconst startDate = yesterday.toISOString().split('T')[0];\n\nconst jql = `project = PEDS AND issuetype = Bug AND status = \"DEV DONE\" AND assignee = \""your_email@example.com"\" AND created >= \"${startDate}\" ORDER BY created DESC`;\n\nreturn {\n  jql: jql,\n  start_date: startDate,\n  execution_time: now.toISOString()\n};"
+      },
+      "name": "Generate JQL",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [400, 200],
+      "id": "generate-jql"
+    },
+    {
+      "parameters": {
+        "url": "https://netcoresolutions.atlassian.net/rest/api/3/search",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "jql",
+              "value": "={{$node['Generate JQL'].json.jql}}"
+            },
+            {
+              "name": "expand",
+              "value": "changelog"
+            },
+            {
+              "name": "fields",
+              "value": "summary,status,created,comment,description"
+            }
+          ]
+        }
+      },
+      "name": "Get PEDS Tickets",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [600, 200],
+      "id": "get-tickets"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Debug what we got from Jira\nconst data = $input.all()[0].json;\nconsole.log('Jira Response:', JSON.stringify(data, null, 2));\n\nreturn {\n  total: data.total || 0,\n  issues_count: data.issues?.length || 0,\n  issues: data.issues || [],\n  debug_info: {\n    has_total_field: 'total' in data,\n    has_issues_field: 'issues' in data,\n    raw_total: data.total,\n    raw_issues_length: data.issues?.length\n  }\n};"
+      },
+      "name": "Debug Jira Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [800, 100],
+      "id": "debug-jira"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "conditions": [
+            {
+              "leftValue": "={{$json.total}}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ]
+        }
+      },
+      "name": "Has Tickets?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [800, 200],
+      "id": "has-tickets"
+    },
+    {
+      "parameters": {
+        "fieldToSplitOut": "issues"
+      },
+      "name": "Split Tickets",
+      "type": "n8n-nodes-base.itemLists",
+      "typeVersion": 3,
+      "position": [1000, 100],
+      "id": "split-tickets"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Check if ticket needs analysis\nconst ticket = $input.all()[0].json;\nconst comments = ticket.fields.comment?.comments || [];\n\n// Check for existing analysis (look for analysis markers)\nconst hasAnalysis = comments.some(comment => \n  comment.body && (\n    comment.body.includes('🎫') || \n    comment.body.includes('Analysis Report') ||\n    comment.body.includes('🔍 Issue Analysis')\n  )\n);\n\nreturn {\n  ticket_key: ticket.key,\n  summary: ticket.fields.summary,\n  status: ticket.fields.status.name,\n  description: ticket.fields.description || '',\n  created: ticket.fields.created,\n  needs_analysis: !hasAnalysis,\n  full_ticket: ticket\n};"
+      },
+      "name": "Check Analysis Needed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1200, 100],
+      "id": "check-analysis"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "conditions": [
+            {
+              "leftValue": "={{$json.needs_analysis}}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equal"
+              }
+            }
+          ]
+        }
+      },
+      "name": "Needs Analysis?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1400, 100],
+      "id": "needs-analysis"
+    },
+    {
+      "parameters": {
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "anthropicApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "anthropic-version",
+              "value": "2023-06-01"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"claude-3-sonnet-20240229\",\n  \"max_tokens\": 4000,\n  \"messages\": [\n    {\n      \"role\": \"user\",\n      \"content\": `Analyze this PEDS ticket and provide detailed analysis following our standard format:\n\nTicket: ${$json.ticket_key}\nSummary: ${$json.summary}\nStatus: ${$json.status}\nDescription: ${$json.description || 'No description provided'}\n\nPlease provide comprehensive PEDS analysis.`\n    }\n  ]\n}"
+      },
+      "name": "Claude Analysis",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [1600, 100],
+      "id": "claude-analysis"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "conditions": [
+            {
+              "leftValue": "={{$json.content && $json.content.length > 0}}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equal"
+              }
+            }
+          ]
+        }
+      },
+      "name": "Analysis Success?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [1800, 100],
+      "id": "analysis-success"
+    },
+    {
+      "parameters": {
+        "url": "=https://netcoresolutions.atlassian.net/rest/api/3/issue/{{$node['Check Analysis Needed'].json.ticket_key}}/comment",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendBody": true,
+        "specifyBody": "json", 
+        "jsonBody": "={\n  \"body\": $json.content[0].text\n}"
+      },
+      "name": "Add Jira Comment",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [2000, 100],
+      "id": "add-comment"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Mark ticket as processed\nconst ticketInfo = $node['Check Analysis Needed'].json;\nreturn {\n  ticket_key: ticketInfo.ticket_key,\n  summary: ticketInfo.summary,\n  status: 'success',\n  analysis_added: true\n};"
+      },
+      "name": "Mark Success",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2200, 100],
+      "id": "mark-success"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Mark as skipped\nconst ticketInfo = $node['Check Analysis Needed'].json;\nreturn {\n  ticket_key: ticketInfo.ticket_key,\n  summary: ticketInfo.summary,\n  status: 'skipped',\n  reason: 'Already has analysis'\n};"
+      },
+      "name": "Mark Skipped",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1600, 200],
+      "id": "mark-skipped"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Mark as failed\nconst ticketInfo = $node['Check Analysis Needed'].json;\nreturn {\n  ticket_key: ticketInfo.ticket_key,\n  summary: ticketInfo.summary,\n  status: 'failed',\n  reason: 'Claude analysis failed'\n};"
+      },
+      "name": "Mark Failed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2000, 200],
+      "id": "mark-failed"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Aggregate all results\nconst allResults = $input.all();\nlet successful = [];\nlet skipped = [];\nlet failed = [];\n\nallResults.forEach(item => {\n  const data = item.json;\n  switch(data.status) {\n    case 'success':\n      successful.push(data.ticket_key);\n      break;\n    case 'skipped': \n      skipped.push(data.ticket_key);\n      break;\n    case 'failed':\n      failed.push(data.ticket_key);\n      break;\n  }\n});\n\nconst total = successful.length + skipped.length + failed.length;\n\nreturn {\n  total_tickets: total,\n  successful_count: successful.length,\n  skipped_count: skipped.length,\n  failed_count: failed.length,\n  successful_tickets: successful,\n  skipped_tickets: skipped,\n  failed_tickets: failed\n};"
+      },
+      "name": "Aggregate Results",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [1400, 300],
+      "id": "aggregate"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": ""YOUR_SLACK_WEBHOOK_URL"",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"text\": \":white_check_mark: **QA PEDS Analysis Complete** - \" + new Date().toLocaleDateString() + \"\\n\" +\n    \"━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\\n\" +\n    \":clipboard: **Total Tickets:** \" + $json.total_tickets + \"\\n\" +\n    \":white_check_mark: **Successfully Analyzed:** \" + $json.successful_count + \"\\n\" +\n    \":arrow_forward: **Skipped (Already Analyzed):** \" + $json.skipped_count + \"\\n\" +\n    \":x: **Failed:** \" + $json.failed_count + \"\\n\" +\n    ($json.successful_count > 0 ? \"\\n:dart: **Successful Tickets:**\\n\" + $json.successful_tickets.map(t => \":white_check_mark: \" + t + \": Analysis added\").join(\"\\n\") : \"\") +\n    \"\\n\\n:link: **Next Run:** Tomorrow or manual trigger\"\n}"
+      },
+      "name": "Final Slack Summary",
+      "type": "n8n-nodes-base.httpRequest", 
+      "typeVersion": 4,
+      "position": [1600, 300],
+      "id": "final-summary"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": ""YOUR_SLACK_WEBHOOK_URL"",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type", 
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"text\": \":mailbox_with_no_mail: **No PEDS tickets found** - \" + new Date().toLocaleDateString() + \"\\n\" +\n    \"No new DEV DONE bugs assigned to Yogesh found for analysis.\\n\" +\n    \":bar_chart: **Next Run:** Tomorrow at 10:00 AM\"\n}"
+      },
+      "name": "No Tickets Summary",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [800, 300],
+      "id": "no-tickets-summary"
+    }
+  ],
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Generate JQL",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate JQL": {
+      "main": [
+        [
+          {
+            "node": "Get PEDS Tickets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get PEDS Tickets": {
+      "main": [
+        [
+          {
+            "node": "Debug Jira Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Debug Jira Response": {
+      "main": [
+        [
+          {
+            "node": "Has Tickets?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has Tickets?": {
+      "main": [
+        [
+          {
+            "node": "Split Tickets",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No Tickets Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split Tickets": {
+      "main": [
+        [
+          {
+            "node": "Check Analysis Needed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Analysis Needed": {
+      "main": [
+        [
+          {
+            "node": "Needs Analysis?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Needs Analysis?": {
+      "main": [
+        [
+          {
+            "node": "Claude Analysis",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark Skipped",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claude Analysis": {
+      "main": [
+        [
+          {
+            "node": "Analysis Success?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Analysis Success?": {
+      "main": [
+        [
+          {
+            "node": "Add Jira Comment",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Add Jira Comment": {
+      "main": [
+        [
+          {
+            "node": "Mark Success",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Success": {
+      "main": [
+        [
+          {
+            "node": "Aggregate Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Skipped": {
+      "main": [
+        [
+          {
+            "node": "Aggregate Results", 
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Failed": {
+      "main": [
+        [
+          {
+            "node": "Aggregate Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aggregate Results": {
+      "main": [
+        [
+          {
+            "node": "Final Slack Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

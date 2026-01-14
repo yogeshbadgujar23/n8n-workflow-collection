@@ -1,0 +1,693 @@
+{
+  "name": "PEDS Claude Analysis - Complete Workflow",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "cronExpression": "0 10,14 * * 1-5"
+            }
+          ]
+        }
+      },
+      "name": "Schedule Trigger",
+      "type": "n8n-nodes-base.cron",
+      "typeVersion": 1,
+      "position": [
+        240,
+        300
+      ],
+      "id": "schedule-trigger"
+    },
+    {
+      "parameters": {
+        "values": {
+          "string": [
+            {
+              "name": "cursor_api_url",
+              "value": "http://localhost:8000"
+            },
+            {
+              "name": "analysis_date_range",
+              "value": "1"
+            },
+            {
+              "name": "claude_api_key",
+              "value": "={{$secrets.CLAUDE_API_KEY}}"
+            },
+            {
+              "name": "slack_webhook",
+              "value": "={{$secrets.SLACK_WEBHOOK_URL}}"
+            }
+          ]
+        }
+      },
+      "name": "Config",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 1,
+      "position": [
+        460,
+        300
+      ],
+      "id": "config"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Generate JQL for tickets from the last day\nconst now = new Date();\nconst yesterday = new Date(now.getTime() - (24 * 60 * 60 * 1000));\nconst startDate = yesterday.toISOString().split('T')[0];\nconst endDate = now.toISOString().split('T')[0];\n\nconst jql = `project = PEDS AND issuetype = Bug AND created >= \"${startDate}\" AND created <= \"${endDate}\" ORDER BY created DESC`;\n\nreturn {\n  jql: jql,\n  start_date: startDate,\n  end_date: endDate,\n  execution_time: now.toISOString()\n};"
+      },
+      "name": "Generate JQL",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        680,
+        300
+      ],
+      "id": "generate-jql"
+    },
+    {
+      "parameters": {
+        "url": "={{$node.Config.json.slack_webhook}}",
+        "options": {
+          "bodyContentType": "json"
+        },
+        "bodyParametersUi": {
+          "parameter": [
+            {
+              "name": "text",
+              "value": "🚀 *PEDS Analysis Started*\\n📅 Date Range: {{$node[\"Generate JQL\"].json.start_date}} to {{$node[\"Generate JQL\"].json.end_date}}\\n🔍 JQL: `{{$node[\"Generate JQL\"].json.jql}}`\\n⏰ Started at: {{$node[\"Generate JQL\"].json.execution_time}}"
+            }
+          ]
+        }
+      },
+      "name": "Slack Start Notification",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        900,
+        200
+      ],
+      "id": "slack-start"
+    },
+    {
+      "parameters": {
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "url": "https://netcoresolutions.atlassian.net/rest/api/3/search",
+        "options": {
+          "queryParameters": {
+            "parameters": [
+              {
+                "name": "jql",
+                "value": "={{$node[\"Generate JQL\"].json.jql}}"
+              },
+              {
+                "name": "fields",
+                "value": "summary,created,updated,status,issuetype,priority,labels,description,assignee,resolution,customfield_10915,customfield_10924,comment"
+              },
+              {
+                "name": "maxResults",
+                "value": "100"
+              }
+            ]
+          }
+        }
+      },
+      "name": "Get PEDS Tickets",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        900,
+        300
+      ],
+      "id": "get-tickets"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "condition1",
+              "leftValue": "={{$json.issues.length}}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "name": "Check Tickets Found",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        300
+      ],
+      "id": "check-tickets"
+    },
+    {
+      "parameters": {
+        "url": "={{$node.Config.json.slack_webhook}}",
+        "options": {
+          "bodyContentType": "json"
+        },
+        "bodyParametersUi": {
+          "parameter": [
+            {
+              "name": "text",
+              "value": "ℹ️ *No New PEDS Tickets*\\n📅 Date Range: {{$node[\"Generate JQL\"].json.start_date}} to {{$node[\"Generate JQL\"].json.end_date}}\\n✅ Analysis complete - no tickets to process"
+            }
+          ]
+        }
+      },
+      "name": "Slack No Tickets",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        1340,
+        400
+      ],
+      "id": "slack-no-tickets"
+    },
+    {
+      "parameters": {
+        "fieldToSplitOut": "issues",
+        "options": {}
+      },
+      "name": "Split Tickets",
+      "type": "n8n-nodes-base.itemLists",
+      "typeVersion": 3,
+      "position": [
+        1340,
+        200
+      ],
+      "id": "split-tickets"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Check if ticket already has analysis comment\nconst ticket = $input.all()[0].json;\nconst comments = ticket.fields.comment?.comments || [];\n\n// Check for existing analysis\nconst hasAnalysis = comments.some(comment => \n  comment.body && comment.body.includes('🎫') && comment.body.includes('Analysis Report')\n);\n\nconst ticketKey = ticket.key;\nconst summary = ticket.fields.summary;\nconst status = ticket.fields.status.name;\nconst created = ticket.fields.created;\n\nreturn {\n  ticket_key: ticketKey,\n  summary: summary,\n  status: status,\n  created: created,\n  has_existing_analysis: hasAnalysis,\n  needs_analysis: !hasAnalysis,\n  full_ticket_data: ticket\n};"
+      },
+      "name": "Check Duplicate Analysis",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1560,
+        200
+      ],
+      "id": "check-duplicate"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "condition1",
+              "leftValue": "={{$json.needs_analysis}}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equal"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "name": "Needs Analysis?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1780,
+        200
+      ],
+      "id": "needs-analysis"
+    },
+    {
+      "parameters": {
+        "url": "={{$node.Config.json.slack_webhook}}",
+        "options": {
+          "bodyContentType": "json"
+        },
+        "bodyParametersUi": {
+          "parameter": [
+            {
+              "name": "text",
+              "value": "⏭️ *Skipped Duplicate*\\n🎫 {{$node[\"Check Duplicate Analysis\"].json.ticket_key}}: {{$node[\"Check Duplicate Analysis\"].json.summary}}\\n✅ Analysis already exists"
+            }
+          ]
+        }
+      },
+      "name": "Slack Skip Duplicate",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        2000,
+        300
+      ],
+      "id": "slack-skip"
+    },
+    {
+      "parameters": {
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "anthropicApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "anthropic-version",
+              "value": "2023-06-01"
+            }
+          ]
+        },
+        "sendBody": true,
+        "bodyContentType": "json",
+        "jsonBodyParameter": "{\n  \"model\": \"claude-3-5-sonnet-20241022\",\n  \"max_tokens\": 4000,\n  \"messages\": [\n    {\n      \"role\": \"user\",\n      \"content\": \"You are a PEDS (Product Engineering Defect System) analyst. Analyze this PEDS ticket and provide a comprehensive analysis in the exact format specified below.\\n\\n**TICKET DATA:**\\n{{JSON.stringify($node[\\\"Check Duplicate Analysis\\\"].json.full_ticket_data, null, 2)}}\\n\\n**ANALYSIS REQUIREMENTS:**\\nProvide analysis in this EXACT format (copy the format exactly, including emojis and structure):\\n\\n🎫 **PEDS Analysis Report**\\n\\n## 📋 **Issue Overview**\\n• **Severity**: [Extract from customfield_10915]\\n• **Priority**: [Extract from priority field]\\n• **Status**: [Extract from status field]\\n• **QA Owner**: [Extract from customfield_10924 or 'Not assigned']\\n• **Components**: [List components or 'None specified']\\n\\n## 🎯 **Impact Assessment**\\n• **Impact Level**: [High/Medium/Low based on severity, priority, labels]\\n• **Customer Facing**: [Yes/No - check for labels like T50, T100, Freshdesk_ticket_linked]\\n• **Impact Factors**:\\n  - [List specific factors that contribute to impact]\\n\\n## 🏷️ **Issue Categorization**\\n• **Primary Category**: [Categorize based on summary/description]\\n• **Release Related**: [Yes/No - check for Release_issue label]\\n• **Additional Tags**: [List relevant labels and categories]\\n\\n## 🔍 **Root Cause Analysis**\\n• **Likely Root Cause**: [Analyze description for error patterns]\\n• **Error Patterns**: [Identify specific technical issues]\\n• **Technical Indicators**: [Note any stack traces, error codes, file paths]\\n\\n## 💡 **Recommendations**\\n• [Provide 3-5 actionable recommendations based on the analysis]\\n\\n## ⏰ **Timeline Analysis**\\n• **Age**: [Calculate days since created]\\n• **Activity Level**: [Based on comment count]\\n• **Urgency**: [Based on age, severity, and priority]\\n\\n---\\n*Analysis completed by PEDS AI Engine*\\n*Generated on: [Current timestamp]*\\n\\nProvide ONLY the analysis in the exact format above. Do not include any additional text, explanations, or formatting outside of this structure.\"\n    }\n  ]\n}"
+      },
+      "name": "Claude Analysis",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        2000,
+        100
+      ],
+      "id": "claude-analysis"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "condition1",
+              "leftValue": "={{$json.content && $json.content.length > 0}}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equal"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "name": "Analysis Success?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        2220,
+        100
+      ],
+      "id": "analysis-success"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Extract the analysis text from Claude's response\nconst response = $input.all()[0].json;\nlet analysisText = '';\n\nif (response.content && response.content.length > 0) {\n  analysisText = response.content[0].text || '';\n} else if (response.choices && response.choices.length > 0) {\n  analysisText = response.choices[0].message?.content || '';\n} else {\n  analysisText = response.text || response.message || JSON.stringify(response);\n}\n\n// Get ticket info from previous node\nconst ticketInfo = $node[\"Check Duplicate Analysis\"].json;\n\nreturn {\n  ticket_key: ticketInfo.ticket_key,\n  analysis_text: analysisText,\n  summary: ticketInfo.summary,\n  formatted_for_jira: analysisText\n};"
+      },
+      "name": "Format Analysis",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2440,
+        50
+      ],
+      "id": "format-analysis"
+    },
+    {
+      "parameters": {
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "url": "https://netcoresolutions.atlassian.net/rest/api/3/issue/{{$node[\"Format Analysis\"].json.ticket_key}}/comment",
+        "sendBody": true,
+        "bodyContentType": "json",
+        "jsonBodyParameter": "{\n  \"body\": {\n    \"type\": \"doc\",\n    \"version\": 1,\n    \"content\": [\n      {\n        \"type\": \"paragraph\",\n        \"content\": [\n          {\n            \"type\": \"text\",\n            \"text\": \"{{$node[\\\"Format Analysis\\\"].json.formatted_for_jira}}\"\n          }\n        ]\n      }\n    ]\n  }\n}"
+      },
+      "name": "Add Jira Comment",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        2660,
+        50
+      ],
+      "id": "add-jira-comment"
+    },
+    {
+      "parameters": {
+        "url": "={{$node.Config.json.slack_webhook}}",
+        "options": {
+          "bodyContentType": "json"
+        },
+        "bodyParametersUi": {
+          "parameter": [
+            {
+              "name": "text",
+              "value": "✅ *Analysis Complete*\\n🎫 {{$node[\"Format Analysis\"].json.ticket_key}}: {{$node[\"Format Analysis\"].json.summary}}\\n📝 Analysis added to Jira ticket\\n🔗 View: https://netcoresolutions.atlassian.net/browse/{{$node[\"Format Analysis\"].json.ticket_key}}"
+            }
+          ]
+        }
+      },
+      "name": "Slack Success",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        2880,
+        50
+      ],
+      "id": "slack-success"
+    },
+    {
+      "parameters": {
+        "url": "={{$node.Config.json.slack_webhook}}",
+        "options": {
+          "bodyContentType": "json"
+        },
+        "bodyParametersUi": {
+          "parameter": [
+            {
+              "name": "text",
+              "value": "❌ *Analysis Failed*\\n🎫 {{$node[\"Check Duplicate Analysis\"].json.ticket_key}}: {{$node[\"Check Duplicate Analysis\"].json.summary}}\\n🚨 **Error**: Claude API returned empty or invalid response\\n🔧 **Action Needed**: Check Claude API connectivity and quota\\n📊 **Response**: {{JSON.stringify($node[\"Claude Analysis\"].json)}}"
+            }
+          ]
+        }
+      },
+      "name": "Slack Analysis Failed",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        2440,
+        150
+      ],
+      "id": "slack-analysis-failed"
+    },
+    {
+      "parameters": {
+        "url": "={{$node.Config.json.slack_webhook}}",
+        "options": {
+          "bodyContentType": "json"
+        },
+        "bodyParametersUi": {
+          "parameter": [
+            {
+              "name": "text",
+              "value": "🚨 *Critical Error in PEDS Analysis*\\n\\n**Error Type**: {{$json.error?.message || 'Unknown error'}}\\n**Node**: {{$json.node?.name || 'Unknown node'}}\\n**Ticket**: {{$node[\"Check Duplicate Analysis\"]?.json?.ticket_key || 'Unknown'}}\\n\\n**Details**: {{$json.error?.description || JSON.stringify($json.error)}}\\n\\n**Action Required**: \\n• Check MCP server status\\n• Verify Cursor API connectivity\\n• Check Claude API limits\\n• Review workflow configuration"
+            }
+          ]
+        }
+      },
+      "name": "Error Handler",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        2000,
+        500
+      ],
+      "id": "error-handler"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Aggregate all processed tickets and send final summary\nconst allData = $input.all();\nlet processedCount = 0;\nlet skippedCount = 0;\nlet failedCount = 0;\nlet successfulTickets = [];\nlet failedTickets = [];\n\n// Count results from different paths\nallData.forEach(item => {\n  if (item.json.ticket_key) {\n    if (item.json.analysis_text) {\n      processedCount++;\n      successfulTickets.push(item.json.ticket_key);\n    } else if (item.json.has_existing_analysis) {\n      skippedCount++;\n    } else {\n      failedCount++;\n      failedTickets.push(item.json.ticket_key);\n    }\n  }\n});\n\nconst totalTickets = processedCount + skippedCount + failedCount;\nconst endTime = new Date().toISOString();\n\nreturn {\n  total_tickets: totalTickets,\n  processed_count: processedCount,\n  skipped_count: skippedCount,\n  failed_count: failedCount,\n  successful_tickets: successfulTickets,\n  failed_tickets: failedTickets,\n  end_time: endTime,\n  start_time: $node[\"Generate JQL\"].json.execution_time\n};"
+      },
+      "name": "Aggregate Results",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3100,
+        200
+      ],
+      "id": "aggregate-results"
+    },
+    {
+      "parameters": {
+        "url": "={{$node.Config.json.slack_webhook}}",
+        "options": {
+          "bodyContentType": "json"
+        },
+        "bodyParametersUi": {
+          "parameter": [
+            {
+              "name": "text",
+              "value": "🏁 *PEDS Analysis Complete*\\n\\n📊 **Summary**:\\n• Total Tickets: {{$json.total_tickets}}\\n• ✅ Analyzed: {{$json.processed_count}}\\n• ⏭️ Skipped (duplicates): {{$json.skipped_count}}\\n• ❌ Failed: {{$json.failed_count}}\\n\\n⏰ **Duration**: {{$json.start_time}} → {{$json.end_time}}\\n\\n{{$json.successful_tickets.length > 0 ? '✅ **Successfully Analyzed**:\\n' + $json.successful_tickets.map(t => `• ${t}`).join('\\n') : ''}}\\n\\n{{$json.failed_tickets.length > 0 ? '❌ **Failed Tickets**:\\n' + $json.failed_tickets.map(t => `• ${t}`).join('\\n') + '\\n\\n🔧 **Action Required**: Review failed tickets manually' : ''}}"
+            }
+          ]
+        }
+      },
+      "name": "Final Summary",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        3320,
+        200
+      ],
+      "id": "final-summary"
+    }
+  ],
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "Generate JQL",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate JQL": {
+      "main": [
+        [
+          {
+            "node": "Slack Start Notification",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Get PEDS Tickets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get PEDS Tickets": {
+      "main": [
+        [
+          {
+            "node": "Check Tickets Found",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Tickets Found": {
+      "main": [
+        [
+          {
+            "node": "Split Tickets",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Slack No Tickets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split Tickets": {
+      "main": [
+        [
+          {
+            "node": "Check Duplicate Analysis",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Duplicate Analysis": {
+      "main": [
+        [
+          {
+            "node": "Needs Analysis?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Needs Analysis?": {
+      "main": [
+        [
+          {
+            "node": "Claude Analysis",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Slack Skip Duplicate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claude Analysis": {
+      "main": [
+        [
+          {
+            "node": "Analysis Success?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Analysis Success?": {
+      "main": [
+        [
+          {
+            "node": "Format Analysis",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Slack Analysis Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Analysis": {
+      "main": [
+        [
+          {
+            "node": "Add Jira Comment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Add Jira Comment": {
+      "main": [
+        [
+          {
+            "node": "Slack Success",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack Success": {
+      "main": [
+        [
+          {
+            "node": "Aggregate Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack Skip Duplicate": {
+      "main": [
+        [
+          {
+            "node": "Aggregate Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack Analysis Failed": {
+      "main": [
+        [
+          {
+            "node": "Aggregate Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Slack No Tickets": {
+      "main": [
+        [
+          {
+            "node": "Final Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aggregate Results": {
+      "main": [
+        [
+          {
+            "node": "Final Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner",
+    "errorWorkflow": {
+      "errorWorkflow": "error-handler",
+      "continueOnFail": false
+    }
+  },
+  "versionId": "claude-peds-analysis-v1",
+  "id": "claude-peds-analysis",
+  "meta": {
+    "templateCredsSetupCompleted": false,
+    "instanceId": "peds-analysis-claude-integration"
+  }
+}

@@ -1,0 +1,1016 @@
+{
+  "name": "PEDS Optimized Dual Trigger Analysis Workflow",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "value": "0 10,14 * * *"
+            }
+          ]
+        }
+      },
+      "name": "Schedule Trigger",
+      "type": "n8n-nodes-base.cron",
+      "typeVersion": 1,
+      "position": [
+        -750,
+        200
+      ],
+      "id": "cron-trigger"
+    },
+    {
+      "parameters": {
+        "path": "analyze",
+        "options": {}
+      },
+      "name": "Webhook Trigger",
+      "type": "n8n-nodes-base.webhook", 
+      "typeVersion": 1,
+      "position": [
+        -750,
+        500
+      ],
+      "id": "webhook-trigger",
+      "webhookId": "analyze-webhook"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Extract ticket ID from Slack webhook and validate\nconst triggerData = $input.all()[0];\nconst slackText = triggerData.json.body?.text || triggerData.json.body?.ticket_id || '';\nconst ticketMatch = slackText.match(/(PEDS-\\d+|SMT-\\d+|CEPI-\\d+)/i);\n\nif (!ticketMatch) {\n  throw new Error('❌ Invalid ticket format. Use: /analyze PEDS-12345 or /analyze SMT-67890 or /analyze CEPI-11111');\n}\n\nconst ticketId = ticketMatch[0].toUpperCase();\n\nreturn {\n  ticket_id: ticketId,\n  trigger_type: 'slack',\n  execution_time: new Date().toISOString()\n};"
+      },
+      "name": "Extract Ticket ID",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -500,
+        500
+      ],
+      "id": "extract-ticket-id"
+    },
+    {
+      "parameters": {
+        "url": "https://netcoresolutions.atlassian.net/rest/api/3/issue/{{$json.ticket_id}}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "expand",
+              "value": "changelog"
+            },
+            {
+              "name": "fields",
+              "value": "summary,status,created,comment,description,project,issuetype,priority,labels,assignee,components"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Get Single Ticket",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        -250,
+        500
+      ],
+      "id": "get-single-ticket",
+      "credentials": {
+        "httpBasicAuth": {
+          "id": "JiraBasicAuth",
+          "name": "Jira Basic Auth Credential"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Generate JQL for cron-based PEDS search\nconst now = new Date();\nconst yesterday = new Date(now.getTime() - (24 * 60 * 60 * 1000));\nconst startDate = yesterday.toISOString().split('T')[0];\n\nconst jql = `project = PEDS AND issuetype = Bug AND status = \"DEV DONE\" AND assignee = \""your_email@example.com"\" AND created >= \"${startDate}\" ORDER BY created DESC`;\n\nreturn {\n  jql: jql,\n  start_date: startDate,\n  execution_time: now.toISOString(),\n  trigger_type: 'cron'\n};"
+      },
+      "name": "Generate PEDS JQL",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -500,
+        200
+      ],
+      "id": "generate-peds-jql"
+    },
+    {
+      "parameters": {
+        "url": "https://netcoresolutions.atlassian.net/rest/api/3/search",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBasicAuth",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "jql",
+              "value": "={{$json.jql}}"
+            },
+            {
+              "name": "expand",
+              "value": "changelog"
+            },
+            {
+              "name": "fields",
+              "value": "summary,status,created,comment,description,project,issuetype,priority,labels,assignee,components"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Get PEDS Tickets",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        -250,
+        200
+      ],
+      "id": "get-peds-tickets",
+      "credentials": {
+        "httpBasicAuth": {
+          "id": "JiraBasicAuth",
+          "name": "Jira Basic Auth Credential"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "conditions": [
+            {
+              "leftValue": "={{$json.total}}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "gt"
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Has PEDS Tickets?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        0,
+        200
+      ],
+      "id": "has-peds-tickets"
+    },
+    {
+      "parameters": {
+        "fieldToSplitOut": "issues",
+        "options": {}
+      },
+      "name": "Split PEDS Tickets",
+      "type": "n8n-nodes-base.itemLists",
+      "typeVersion": 3,
+      "position": [
+        250,
+        100
+      ],
+      "id": "split-peds-tickets"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Prepare single ticket data for webhook analysis (always force analysis)\nconst ticket = $input.all()[0].json;\nconst triggerInfo = $node['Extract Ticket ID'].json;\n\nreturn {\n  ticket_data: ticket,\n  trigger_type: 'slack',\n  needs_analysis: true, // Always analyze for webhook (force refresh)\n  execution_time: triggerInfo.execution_time\n};"
+      },
+      "name": "Prepare Webhook Ticket",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        500
+      ],
+      "id": "prepare-webhook-ticket"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Enhanced analysis that detects ticket type and data completeness\nconst input = $input.all()[0].json;\n\n// Handle different input formats\nlet ticket, triggerType;\nif (input.ticket_data) {\n  // From webhook path\n  ticket = input.ticket_data;\n  triggerType = input.trigger_type;\n} else {\n  // From cron path\n  ticket = input;\n  triggerType = 'cron';\n}\n\nconst comments = ticket.fields?.comment?.comments || [];\n\n// Determine ticket type based on project and issue type\nconst projectKey = ticket.fields.project.key;\nconst issueType = ticket.fields.issuetype.name.toLowerCase();\n\nlet ticketType = 'FEATURE'; // Default to feature analysis\nif (projectKey === 'PEDS' || issueType.includes('bug') || issueType.includes('defect')) {\n  ticketType = 'PEDS';\n}\n\n// Check for code diff links in description and comments\nconst description = ticket.fields.description || '';\nconst allText = description + ' ' + comments.map(c => \n  typeof c.body === 'string' ? c.body : \n  c.body?.content?.map(item => item.content?.map(cc => cc.text).join('') || '').join('') || ''\n).join(' ');\n\n// Enhanced code diff detection patterns\nconst codeDiffPatterns = [\n  /https?:\\/\\/.*gitlab.*\\/(merge_requests|compare)/i,\n  /https?:\\/\\/.*github.*\\/pull/i,\n  /https?:\\/\\/.*bitbucket.*\\/pull-requests/i,\n  /merge.*request/i,\n  /pull.*request/i,\n  /code.*diff/i,\n  /diff.*link/i,\n  /gitlab.*diff/i,\n  /github.*diff/i\n];\n\nconst hasCodeDiff = codeDiffPatterns.some(pattern => pattern.test(allText));\n\n// Extract GitLab URLs for diff checking\nconst gitlabUrls = allText.match(/https?:\\/\\/gitlab\\.com\\/[^\\s]+/gi) || [];\n\n// Check if PEDS description is insufficient (for PEDS tickets only)\nconst insufficientDescription = ticketType === 'PEDS' && (\n  !description || \n  description.length < 50 || \n  description.toLowerCase().includes('see attachment only') ||\n  description.toLowerCase().includes('as discussed verbally') ||\n  description.toLowerCase().includes('check logs') ||\n  /^.{1,30}$/.test(description.trim()) ||\n  description.trim().split(' ').length < 10\n);\n\n// Check for existing analysis (only for cron, webhook always forces refresh)\nlet needsAnalysis = true;\nif (triggerType === 'cron') {\n  const analysisKeywords = [\n    '🔍 Issue Analysis',\n    '🚀 Feature Analysis', \n    'Analysis Report',\n    'Generated by AI automated',\n    'PEDS analysis tool',\n    'feature analysis tool'\n  ];\n\n  const hasAnalysis = comments.some(comment => {\n    let bodyText = '';\n    \n    if (typeof comment.body === 'string') {\n      bodyText = comment.body;\n    } else if (comment.body && comment.body.content) {\n      bodyText = comment.body.content\n        .map(item => item.content?.map(c => c.text).join('') || '')\n        .join('');\n    }\n    \n    return bodyText && analysisKeywords.some(keyword => bodyText.includes(keyword));\n  });\n  \n  needsAnalysis = !hasAnalysis;\n}\n\nreturn {\n  ticket_key: ticket.key,\n  summary: ticket.fields.summary,\n  status: ticket.fields.status.name,\n  description: description,\n  created: ticket.fields.created,\n  project: projectKey,\n  issue_type: issueType,\n  ticket_type: ticketType,\n  needs_analysis: needsAnalysis,\n  has_code_diff: hasCodeDiff,\n  gitlab_urls: gitlabUrls,\n  insufficient_description: insufficientDescription,\n  trigger_type: triggerType,\n  full_ticket: ticket\n};"
+      },
+      "name": "Check Analysis Needed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        500,
+        300
+      ],
+      "id": "check-analysis-needed"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "conditions": [
+            {
+              "leftValue": "={{$json.needs_analysis}}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equal"
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Needs Analysis?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        750,
+        300
+      ],
+      "id": "needs-analysis"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Check GitLab for code diffs if URLs are found\nconst ticketData = $input.all()[0].json;\nconst gitlabUrls = ticketData.gitlab_urls || [];\n\nif (gitlabUrls.length === 0) {\n  return {\n    ...ticketData,\n    gitlab_diff_checked: true,\n    gitlab_diff_found: false,\n    gitlab_diff_details: 'No GitLab URLs found in ticket'\n  };\n}\n\n// For now, we'll mark as checked but not found\n// The actual GitLab API call will be handled in the next node\nreturn {\n  ...ticketData,\n  gitlab_diff_checked: false,\n  gitlab_diff_found: false,\n  gitlab_urls_to_check: gitlabUrls\n};"
+      },
+      "name": "Prepare GitLab Check",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1000,
+        200
+      ],
+      "id": "prepare-gitlab-check"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "conditions": [
+            {
+              "leftValue": "={{$json.gitlab_urls_to_check && $json.gitlab_urls_to_check.length > 0}}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equal"
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Has GitLab URLs?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1250,
+        200
+      ],
+      "id": "has-gitlab-urls"
+    },
+    {
+      "parameters": {
+        "resource": "repository",
+        "operation": "get",
+        "projectId": "={{ $json.gitlab_urls_to_check[0].split('/')[4] + '/' + $json.gitlab_urls_to_check[0].split('/')[5] }}",
+        "options": {}
+      },
+      "name": "Check GitLab Repo",
+      "type": "n8n-nodes-base.gitlab",
+      "typeVersion": 1,
+      "position": [
+        1500,
+        100
+      ],
+      "id": "check-gitlab-repo",
+      "credentials": {
+        "gitlabApi": {
+          "id": "GitLabAPI",
+          "name": "GitLab API Credential"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Process GitLab check results\nconst ticketData = $node['Prepare GitLab Check'].json;\nconst gitlabResult = $input.all()[0]?.json;\n\n// If we successfully connected to GitLab, mark as diff found\nconst gitlabDiffFound = gitlabResult && !gitlabResult.error;\n\nreturn {\n  ...ticketData,\n  gitlab_diff_checked: true,\n  gitlab_diff_found: gitlabDiffFound,\n  gitlab_diff_details: gitlabDiffFound ? 'GitLab repository accessible' : 'GitLab check failed or no access',\n  has_code_diff: ticketData.has_code_diff || gitlabDiffFound\n};"
+      },
+      "name": "Process GitLab Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1750,
+        100
+      ],
+      "id": "process-gitlab-result"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Skip GitLab check and proceed with original data\nconst ticketData = $input.all()[0].json;\n\nreturn {\n  ...ticketData,\n  gitlab_diff_checked: true,\n  gitlab_diff_found: false,\n  gitlab_diff_details: 'No GitLab URLs to check'\n};"
+      },
+      "name": "Skip GitLab Check",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1750,
+        300
+      ],
+      "id": "skip-gitlab-check"
+    },
+    {
+      "parameters": {
+        "jsCode": "const fs = require('fs');\nconst path = require('path');\n\n// N8N server knowledge base path\nconst docsPath = '/opt/n8n/knowledge-base';\n\n// Essential files for comprehensive analysis\nconst essentialFiles = [\n  'templates/peds-analysis-template.md',\n  'templates/feature-analysis-template.md',\n  'methodology/peds-analysis-methodology.md', \n  'methodology/code-analysis-patterns.md',\n  'platform/smartech-architecture-overview.md',\n  'platform/netcore_jira_reference.md',\n  'patterns/component-root-cause-mapping.md',\n  'debugging/smartech-qa-debugging-handbook.md',\n  'patterns/common-fixes-database.md'\n];\n\n// Additional context files\nconst additionalFiles = [\n  'debugging/api-integration-procedures.md',\n  'debugging/database-debugging-procedures.md', \n  'debugging/email-debugging-procedures.md',\n  'platform/api-documentation.md',\n  'platform/campaign-management.md',\n  'testing/qa-processes.md',\n  'testing/component-dependencies.md'\n];\n\nconst allFiles = [...essentialFiles, ...additionalFiles];\n\nlet contextData = `\n=== NETCORE SMARTECH ANALYSIS SYSTEM ===\n\nYou are a senior analyst for Netcore Solutions with expertise in both bug analysis (PEDS) and feature analysis (SMT/CEPI).\nYour task is to analyze JIRA tickets using comprehensive platform knowledge and provide appropriate analysis based on ticket type.\n\nANALYSIS REQUIREMENTS:\n1. ✅ Determine ticket type (PEDS vs FEATURE) and use appropriate template\n2. ✅ Include warning sections when data is incomplete\n3. ✅ Apply platform-specific knowledge for technical accuracy\n4. ✅ Reference debugging procedures and common patterns\n5. ✅ Provide actionable testing strategies\n6. ✅ Include automation gap analysis where applicable\n\nKNOWLEDGE BASE CONTENT:\n`;\n\nlet filesLoaded = [];\nlet filesMissing = [];\nlet essentialMissing = 0;\n\nallFiles.forEach(fileName => {\n  const filePath = path.join(docsPath, fileName);\n  if (fs.existsSync(filePath)) {\n    try {\n      const content = fs.readFileSync(filePath, 'utf8');\n      contextData += `\\n\\n=== ${fileName.toUpperCase()} ===\\n${content}`;\n      filesLoaded.push(fileName);\n    } catch (error) {\n      filesMissing.push(`${fileName} (read error: ${error.message})`);\n      if (essentialFiles.includes(fileName)) essentialMissing++;\n    }\n  } else {\n    filesMissing.push(`${fileName} (not found)`);\n    if (essentialFiles.includes(fileName)) essentialMissing++;\n  }\n});\n\ncontextData += `\\n\\n=== END KNOWLEDGE BASE ===`;\n\n// Log summary\nconsole.log('=== KNOWLEDGE BASE LOADING SUMMARY ===');\nconsole.log(`Total files loaded: ${filesLoaded.length}/${allFiles.length}`);\nconsole.log(`Essential files loaded: ${filesLoaded.filter(f => essentialFiles.includes(f)).length}/${essentialFiles.length}`);\nconsole.log(`Essential files missing: ${essentialMissing}`);\n\nif (essentialMissing > 0) {\n  console.warn(`⚠️  WARNING: ${essentialMissing} essential files missing - analysis quality may be reduced`);\n}\n\nreturn {\n  repository_context: contextData,\n  ticket_info: $json,\n  knowledge_summary: {\n    total_files: allFiles.length,\n    files_loaded: filesLoaded.length,\n    essential_loaded: filesLoaded.filter(f => essentialFiles.includes(f)).length,\n    essential_missing: essentialMissing,\n    base_path: docsPath,\n    ready_for_analysis: essentialMissing <= 1\n  }\n};"
+      },
+      "name": "Read Repository Files",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2000,
+        200
+      ],
+      "id": "read-repo-files"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.anthropic.com/v1/messages",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "anthropicApi",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "anthropic-version",
+              "value": "2023-06-01"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"model\": \"claude-3-5-sonnet-20241022\",\n  \"max_tokens\": 4000,\n  \"messages\": [\n    {\n      \"role\": \"user\", \n      \"content\": \"{{ 'You are a senior analyst for Netcore Solutions. Analyze this ticket and use the appropriate template based on ticket type.\\\\n\\\\n' + $json.repository_context + '\\\\n\\\\n=== TICKET ANALYSIS REQUEST ===\\\\n\\\\nTicket: ' + $json.ticket_info.ticket_key + '\\\\nProject: ' + $json.ticket_info.project + '\\\\nIssue Type: ' + $json.ticket_info.issue_type + '\\\\nDetermined Type: ' + $json.ticket_info.ticket_type + '\\\\nSummary: ' + $json.ticket_info.summary + '\\\\nStatus: ' + $json.ticket_info.status + '\\\\nDescription: ' + ($json.ticket_info.description || 'No description provided') + '\\\\nHas Code Diff: ' + $json.ticket_info.has_code_diff + '\\\\nGitLab Diff Checked: ' + $json.ticket_info.gitlab_diff_checked + '\\\\nGitLab Diff Found: ' + $json.ticket_info.gitlab_diff_found + '\\\\nInsufficient Description: ' + $json.ticket_info.insufficient_description + '\\\\n\\\\nCRITICAL REQUIREMENTS:\\\\n\\\\n' + ($json.ticket_info.ticket_type === 'PEDS' ? '🔧 USE PEDS TEMPLATE: This is a bug fix - use the PEDS Analysis Template format exactly\\\\n' : '🚀 USE FEATURE TEMPLATE: This is a feature/enhancement - use the SMT/CEPI Feature Analysis Template format exactly\\\\n') + '\\\\n1. 📋 EXACT TEMPLATE: Follow the precise template structure from knowledge base\\\\n2. ⚠️ INCLUDE WARNINGS: Add warning sections based on data completeness:\\\\n' + ($json.ticket_info.has_code_diff === false ? '   - Include \\\"No code diff link found\\\" warning\\\\n' : '') + ($json.ticket_info.insufficient_description === true ? '   - Include \\\"Insufficient description\\\" warning\\\\n' : '') + '3. 🏗️ PLATFORM KNOWLEDGE: Use Smartech architecture and component knowledge\\\\n4. 🔧 DEBUGGING GUIDANCE: Reference appropriate debugging procedures\\\\n5. 🧪 TESTING STRATEGY: Provide specific, actionable test cases\\\\n6. 📊 BUSINESS IMPACT: Focus on customer and business implications\\\\n\\\\nGenerate comprehensive analysis following the exact template format with all required sections and appropriate warnings.' }}\"\n    }\n  ]\n}",
+        "options": {}
+      },
+      "name": "Claude Analysis",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        2250,
+        200
+      ],
+      "id": "claude-analysis",
+      "credentials": {
+        "anthropicApi": {
+          "id": "ClaudeAPI",
+          "name": "Claude API Credential"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "conditions": [
+            {
+              "leftValue": "={{$json.content && $json.content.length > 0}}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equal"
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Analysis Success?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        2500,
+        200
+      ],
+      "id": "analysis-success"
+    },
+    {
+      "parameters": {
+        "resource": "issueComment",
+        "issueKey": "={{ $node['Read Repository Files'].json.ticket_info.ticket_key }}",
+        "comment": "={{ $json.content[0].text }}",
+        "options": {}
+      },
+      "name": "Add Jira Comment",
+      "type": "n8n-nodes-base.jira",
+      "typeVersion": 1,
+      "position": [
+        2750,
+        100
+      ],
+      "id": "add-jira-comment",
+      "credentials": {
+        "jiraSoftwareCloudApi": {
+          "id": "JiraAPI",
+          "name": "Jira Cloud API Credential"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Mark ticket as processed with trigger context\nconst ticketInfo = $node['Read Repository Files'].json.ticket_info;\nconst triggerType = ticketInfo.trigger_type;\n\nreturn {\n  ticket_key: ticketInfo.ticket_key,\n  summary: ticketInfo.summary,\n  status: 'success',\n  analysis_added: true,\n  trigger_type: triggerType\n};"
+      },
+      "name": "Mark Success",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3000,
+        100
+      ],
+      "id": "mark-success"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Mark as skipped with trigger context\nconst ticketInfo = $node['Check Analysis Needed'].json;\nconst triggerType = ticketInfo.trigger_type;\n\nreturn {\n  ticket_key: ticketInfo.ticket_key,\n  summary: ticketInfo.summary,\n  status: 'skipped',\n  reason: 'Already has analysis',\n  trigger_type: triggerType\n};"
+      },
+      "name": "Mark Skipped",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3000,
+        400
+      ],
+      "id": "mark-skipped"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Mark as failed with trigger context\nconst ticketInfo = $node['Read Repository Files'].json.ticket_info;\nconst triggerType = ticketInfo.trigger_type;\n\nreturn {\n  ticket_key: ticketInfo.ticket_key,\n  summary: ticketInfo.summary,\n  status: 'failed',\n  reason: 'Claude analysis failed',\n  trigger_type: triggerType\n};"
+      },
+      "name": "Mark Failed",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3000,
+        300
+      ],
+      "id": "mark-failed"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Handle individual webhook response immediately\nconst result = $input.all()[0].json;\n\nif (result.trigger_type === 'slack') {\n  // For webhook triggers, send immediate response\n  const message = result.status === 'success' ? \n    `:white_check_mark: **Ticket Analysis SUCCESS** - ${new Date().toLocaleDateString()} ${new Date().toLocaleTimeString()}\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n:robot_face: **Individual Analysis Completed**\n  :dart: Ticket: ${result.ticket_key}\n  :white_check_mark: Analysis Status: **SUCCESS**\n  :memo: Analysis added to JIRA ticket\n:link: **View Ticket**: https://netcoresolutions.atlassian.net/browse/${result.ticket_key}` :\n    `:x: **Ticket Analysis FAILED** - ${new Date().toLocaleDateString()} ${new Date().toLocaleTimeString()}\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n:robot_face: **Individual Analysis Failed**\n  :dart: Ticket: ${result.ticket_key}\n  :x: Analysis Status: **FAILED**\n  :warning: Please check ticket manually\n:link: **View Ticket**: https://netcoresolutions.atlassian.net/browse/${result.ticket_key}`;\n  \n  return {\n    trigger_type: 'slack',\n    message_text: message,\n    send_slack: true\n  };\n} else {\n  // For cron triggers, pass through for aggregation\n  return result;\n}"
+      },
+      "name": "Handle Individual Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3250,
+        200
+      ],
+      "id": "handle-individual-response"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "conditions": [
+            {
+              "leftValue": "={{$json.send_slack}}",
+              "rightValue": true,
+              "operator": {
+                "type": "boolean",
+                "operation": "equal"
+              }
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Send Individual Slack?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        3500,
+        200
+      ],
+      "id": "send-individual-slack"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "individual-message-assignment",
+              "name": "formatted_message",
+              "value": "={{ $json.message_text }}",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Format Individual Message",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        3750,
+        100
+      ],
+      "id": "format-individual-message"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": ""YOUR_SLACK_WEBHOOK_URL"",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"text\": \"{{ $json.formatted_message }}\"\n}",
+        "options": {}
+      },
+      "name": "Send Individual Slack",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        4000,
+        100
+      ],
+      "id": "send-individual-slack-final"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Aggregate all results for cron summary\nconst allResults = $input.all();\nlet successful = [];\nlet skipped = [];\nlet failed = [];\n\nallResults.forEach(item => {\n  const data = item.json;\n  // Only process cron results for aggregation\n  if (data.trigger_type === 'cron') {\n    switch(data.status) {\n      case 'success':\n        successful.push(data.ticket_key);\n        break;\n      case 'skipped': \n        skipped.push(data.ticket_key);\n        break;\n      case 'failed':\n        failed.push(data.ticket_key);\n        break;\n    }\n  }\n});\n\nconst total = successful.length + skipped.length + failed.length;\n\nreturn {\n  total_tickets: total,\n  successful_count: successful.length,\n  skipped_count: skipped.length,\n  failed_count: failed.length,\n  successful_tickets: successful,\n  skipped_tickets: skipped,\n  failed_tickets: failed,\n  trigger_type: 'cron'\n};"
+      },
+      "name": "Aggregate PEDS Results",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3500,
+        400
+      ],
+      "id": "aggregate-peds-results"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "cron-message-assignment",
+              "name": "message_text",
+              "value": "`:white_check_mark: **QA PEDS Analysis Automation SUCCESS** - ${new Date().toLocaleDateString()} ${new Date().toLocaleTimeString()}\n━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\n:robot_face: **Automated Run Completed**\n  :clipboard: Dev Done Tickets Processed: ${$json.total_tickets || 0}\n  :white_check_mark: Successfully Analyzed: ${$json.successful_count || 0}\n  :fast_forward: Skipped (Already analyzed): ${$json.skipped_count || 0}\n  :x: Failed: ${$json.failed_count || 0}\n${$json.successful_count > 0 ? \n`:dart: **Successfully Analyzed Tickets:**\n${$json.successful_tickets?.map(ticket => `:white_check_mark: ${ticket}: Analysis added`).join('\\n') || 'None'}` : \n':mailbox_with_no_mail: No new tickets to process'\n}\n:bar_chart: **Next Run**: Tomorrow at 10:00 AM\n:link: **Manual Analysis**: Use /analyze <TICKET-ID> command`",
+              "type": "string"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "name": "Format PEDS Summary",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        3750,
+        400
+      ],
+      "id": "format-peds-summary"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": ""YOUR_SLACK_WEBHOOK_URL"",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"text\": \"{{ $json.message_text }}\"\n}",
+        "options": {}
+      },
+      "name": "Send PEDS Summary",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        4000,
+        400
+      ],
+      "id": "send-peds-summary"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": ""YOUR_SLACK_WEBHOOK_URL"",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"text\": \":white_check_mark: **QA PEDS Analysis Automation SUCCESS** - \" + new Date().toLocaleDateString() + \" \" + new Date().toLocaleTimeString() + \"\\n\" +\n    \"━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\\n\" +\n    \":robot_face: **Automated Run Completed**\\n\" +\n    \"  :mailbox_with_no_mail: No new tickets to process\\n\" +\n    \":bar_chart: **Next Run**: Tomorrow at 10:00 AM\\n\" +\n    \":link: **Manual Analysis**: Use /analyze <TICKET-ID> command\"\n}",
+        "options": {}
+      },
+      "name": "No PEDS Tickets Summary",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        250,
+        300
+      ],
+      "id": "no-peds-tickets-summary"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": ""YOUR_SLACK_WEBHOOK_URL"",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"text\": \":x: **Ticket Analysis FAILED** - \" + new Date().toLocaleDateString() + \" \" + new Date().toLocaleTimeString() + \"\\n\" +\n    \"━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━\\n\" +\n    \":robot_face: **Individual Analysis Failed**\\n\" +\n    \"  :dart: Ticket: \" + ($node['Extract Ticket ID'].json.ticket_id || 'Unknown') + \"\\n\" +\n    \"  :warning: Ticket not found or access denied\\n\" +\n    \":link: **Manual Analysis**: Use /analyze <TICKET-ID> command\"\n}",
+        "options": {}
+      },
+      "name": "Webhook Error Response",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4,
+      "position": [
+        250,
+        600
+      ],
+      "id": "webhook-error-response"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Schedule Trigger": {
+      "main": [
+        [
+          {
+            "node": "Generate PEDS JQL",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Webhook Trigger": {
+      "main": [
+        [
+          {
+            "node": "Extract Ticket ID",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extract Ticket ID": {
+      "main": [
+        [
+          {
+            "node": "Get Single Ticket",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Single Ticket": {
+      "main": [
+        [
+          {
+            "node": "Prepare Webhook Ticket",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Webhook Error Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Generate PEDS JQL": {
+      "main": [
+        [
+          {
+            "node": "Get PEDS Tickets",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get PEDS Tickets": {
+      "main": [
+        [
+          {
+            "node": "Has PEDS Tickets?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has PEDS Tickets?": {
+      "main": [
+        [
+          {
+            "node": "Split PEDS Tickets",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "No PEDS Tickets Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Split PEDS Tickets": {
+      "main": [
+        [
+          {
+            "node": "Check Analysis Needed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare Webhook Ticket": {
+      "main": [
+        [
+          {
+            "node": "Check Analysis Needed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Analysis Needed": {
+      "main": [
+        [
+          {
+            "node": "Needs Analysis?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Needs Analysis?": {
+      "main": [
+        [
+          {
+            "node": "Prepare GitLab Check",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark Skipped",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Prepare GitLab Check": {
+      "main": [
+        [
+          {
+            "node": "Has GitLab URLs?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Has GitLab URLs?": {
+      "main": [
+        [
+          {
+            "node": "Check GitLab Repo",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Skip GitLab Check",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check GitLab Repo": {
+      "main": [
+        [
+          {
+            "node": "Process GitLab Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Process GitLab Result": {
+      "main": [
+        [
+          {
+            "node": "Read Repository Files",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Skip GitLab Check": {
+      "main": [
+        [
+          {
+            "node": "Read Repository Files",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read Repository Files": {
+      "main": [
+        [
+          {
+            "node": "Claude Analysis",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claude Analysis": {
+      "main": [
+        [
+          {
+            "node": "Analysis Success?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Analysis Success?": {
+      "main": [
+        [
+          {
+            "node": "Add Jira Comment",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Mark Failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Add Jira Comment": {
+      "main": [
+        [
+          {
+            "node": "Mark Success",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Success": {
+      "main": [
+        [
+          {
+            "node": "Handle Individual Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Skipped": {
+      "main": [
+        [
+          {
+            "node": "Handle Individual Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mark Failed": {
+      "main": [
+        [
+          {
+            "node": "Handle Individual Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Handle Individual Response": {
+      "main": [
+        [
+          {
+            "node": "Send Individual Slack?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Aggregate PEDS Results",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Individual Slack?": {
+      "main": [
+        [
+          {
+            "node": "Format Individual Message",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format Individual Message": {
+      "main": [
+        [
+          {
+            "node": "Send Individual Slack",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aggregate PEDS Results": {
+      "main": [
+        [
+          {
+            "node": "Format PEDS Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Format PEDS Summary": {
+      "main": [
+        [
+          {
+            "node": "Send PEDS Summary",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "versionId": "optimized-dual-trigger",
+  "meta": {
+    "templateCredsSetupCompleted": true
+  },
+  "id": "OptimizedPEDSDualTrigger",
+  "tags": []
+}
